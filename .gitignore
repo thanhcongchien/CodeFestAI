@@ -1,0 +1,17 @@
+# ===== BẢN QUYỀN BTC — KHÔNG ĐƯỢC ĐẨY LÊN PUBLIC =====
+# Gói luyện tập (server, maps, tài liệu) thuộc Ban tổ chức. BAN_QUYEN.txt cấm
+# "Đăng tải công khai (GitHub...)". Chỉ code bot của đội được public.
+BOTfest-LuyenTap-v1.0.4/
+BOTfest-LuyenTap-v1.0.5/
+BOTfest-LuyenTap-v1.0.4.zip
+BOTfest-LuyenTap-v1.0.5.zip
+
+# Knowledge graph của server (minified) — dẫn xuất từ gói luyện tập, không public.
+graphify-out/
+
+# ===== Build / runtime =====
+target/
+logs/
+
+# ===== Tooling cục bộ (IDE) =====
+.commandcode/
