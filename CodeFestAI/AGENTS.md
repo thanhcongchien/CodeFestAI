@@ -110,9 +110,13 @@ Thứ tự chạy trong tick, **đừng đảo**:
 
 ## 2. Lệnh build
 
+> **Windows trên máy này bật Smart App Control** (`VerifiedAndReputablePolicyState = 1`), chặn mọi file không ký số — gồm **`rust-lld`** (linker) nên **không build được Rust trên Windows**. Build trong **WSL2**: xem `../tools/wsl/README.md`.
+
 ```powershell
-$env:Path = "$env:Path;$env:USERPROFILE\.cargo\bin"
+wsl -d Ubuntu -- bash /mnt/d/UnityProjects/CodeFest2026/tools/wsl/sync.sh --test
 ```
+
+Trong WSL (filesystem Linux, nhanh hơn `/mnt/d` nhiều):
 
 | Lệnh | Khi nào dùng |
 |---|---|
@@ -120,9 +124,8 @@ $env:Path = "$env:Path;$env:USERPROFILE\.cargo\bin"
 | `cargo clippy -- -D warnings` | Bắt buộc trước khi coi là xong |
 | `cargo build` | Cần chạy thử |
 | `cargo build --release` | Đo hiệu năng / thi đấu |
-| `cargo run` | Chạy thử nhanh |
+| `cargo test` | Chạy test (đã có fixture state thật) |
 | `cargo fmt` | Format trước khi commit |
-| `cargo test` | Chạy test |
 
 **Định nghĩa "xong"** = `cargo check` pass + `cargo clippy -- -D warnings` pass + `cargo fmt` đã chạy.
 
