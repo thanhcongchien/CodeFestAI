@@ -19,7 +19,7 @@ fn fixture(name: &str) -> String {
 fn parse_state() -> State {
     let raw = fixture("state-running.json");
     match serde_json::from_str::<ServerMessage>(&raw).expect("parse state that") {
-        ServerMessage::State(s) => s,
+        ServerMessage::State(s) => *s,
         other => panic!("can State, nhan {other:?}"),
     }
 }
@@ -35,7 +35,7 @@ fn cfg() -> Config {
 /// Dung `World` mot lan — test khong can tai su dung buffer.
 fn build_world(s: &State) -> World {
     let mut w = World::new();
-    w.rebuild(s);
+    w.rebuild(s, cfg().box_speed);
     w
 }
 
@@ -275,7 +275,7 @@ fn parses_state_with_active_order() {
     // `HashMap<String, u32>` (`{"coffee_tea": 1}`) → parse fail khi có đơn.
     let raw = fixture("state-with-order.json");
     let s = match serde_json::from_str::<ServerMessage>(&raw).expect("parse state co order") {
-        ServerMessage::State(s) => s,
+        ServerMessage::State(s) => *s,
         other => panic!("can State, nhan {other:?}"),
     };
 
@@ -314,7 +314,7 @@ fn parses_fractional_money() {
         "teams":[{"id":1,"team":"A","money":2.6,"score":2.6,"revenue":1.5},
                  {"id":2,"team":"B","money":3,"score":3,"revenue":0}]}"#;
     let s = match serde_json::from_str::<ServerMessage>(json).expect("parse money le") {
-        ServerMessage::State(s) => s,
+        ServerMessage::State(s) => *s,
         other => panic!("can State, nhan {other:?}"),
     };
     let me = s.me().expect("co doi");
@@ -322,6 +322,20 @@ fn parses_fractional_money() {
     assert!((me.revenue - 1.5).abs() < 1e-9);
     // Số nguyên vẫn parse được (server gửi 3, không phải 3.0).
     assert!((s.opponent().unwrap().money - 3.0).abs() < 1e-9);
+}
+
+#[test]
+fn parses_nullable_state_timers() {
+    let json = r#"{"type":"state","nextRobotIn":null,"boxRangeNextIn":null,
+        "zone":{"nextIn":null}}"#;
+    let s = match serde_json::from_str::<ServerMessage>(json).expect("parse nullable timers") {
+        ServerMessage::State(s) => *s,
+        other => panic!("can State, nhan {other:?}"),
+    };
+
+    assert_eq!(s.next_robot_in, None);
+    assert_eq!(s.box_range_next_in, None);
+    assert_eq!(s.zone.next_in, None);
 }
 
 #[test]
@@ -335,7 +349,7 @@ fn unknown_message_does_not_break_parse() {
 fn minimal_state_uses_defaults() {
     let minimal = r#"{"type":"state","tick":5,"status":"waiting"}"#;
     let s = match serde_json::from_str::<ServerMessage>(minimal).expect("parse toi thieu") {
-        ServerMessage::State(s) => s,
+        ServerMessage::State(s) => *s,
         other => panic!("can State, nhan {other:?}"),
     };
     assert_eq!(s.tick, 5);

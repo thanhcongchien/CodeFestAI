@@ -3,9 +3,9 @@
 //! KHÔNG hardcode các giá trị này ở nơi khác — luôn đọc từ `Config` nhận được
 //! lúc đăng nhập, vì BTC có thể chỉnh sửa trước giải.
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
-#[derive(Debug, Clone, Default, Deserialize)]
+#[derive(Debug, Clone, Default, Deserialize, Serialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct Config {
     pub map_id: String,
@@ -127,7 +127,7 @@ pub struct Config {
     pub goods_fill: f64,
 }
 
-#[derive(Debug, Clone, Default, Deserialize)]
+#[derive(Debug, Clone, Default, Deserialize, Serialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct RoleMax {
     pub manager: u32,
@@ -137,7 +137,7 @@ pub struct RoleMax {
 
 /// Tỉ lệ phần trăm vật phẩm robot mang theo.
 /// JSON dùng khoá viết hoa, nên phải rename từng field.
-#[derive(Debug, Clone, Default, Deserialize)]
+#[derive(Debug, Clone, Default, Deserialize, Serialize)]
 #[serde(default)]
 pub struct RobotItems {
     #[serde(rename = "SPEED")]

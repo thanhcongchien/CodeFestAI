@@ -15,7 +15,7 @@ use crate::actions::{Commands, Dir};
 use crate::config::Config;
 use crate::protocol::{Pos, State, Unit};
 use crate::rules;
-use crate::world::World;
+use crate::world::{Cell, World};
 
 /// Lý do một lệnh bị hạ cấp — dùng để log khi cần gỡ lỗi.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -25,6 +25,10 @@ pub enum Downgrade {
     ClosingSoon,
     /// Ô đích đang cháy hoặc có điện.
     LethalCell,
+    /// Ô đích nằm trên quỹ đạo thùng sắp bay qua.
+    ProjectilePath,
+    /// Ô bị thùng carton chắn.
+    BoxObstacle,
     /// Ô đích đã có người.
     Occupied,
     /// Vai không được phép vào vùng đó.
@@ -45,14 +49,26 @@ pub fn check_move(state: &State, world: &World, unit: &Unit, dir: Dir) -> Result
     }
     let target = Pos::new(unit.x + dx, unit.y + dy);
 
+    if world.cell(target) == Cell::Box {
+        return Err(Downgrade::BoxObstacle);
+    }
+
     // Biên / vật cản cứng.
     if !world.walkable(target) {
+        return Err(Downgrade::WrongZone);
+    }
+
+    if world.cell(target) == Cell::Kho && (unit.role != "guard" || !unit.carrying_box) {
         return Err(Downgrade::WrongZone);
     }
 
     // Sắp bị bo: chắc chắn bị loại nếu đứng lại.
     if rules::is_closing_soon(world, target) {
         return Err(Downgrade::ClosingSoon);
+    }
+
+    if world.is_projectile_danger(target) {
+        return Err(Downgrade::ProjectilePath);
     }
 
     // Lửa / điện.

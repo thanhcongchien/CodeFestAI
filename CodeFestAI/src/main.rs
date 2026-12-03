@@ -8,13 +8,15 @@
 use std::io;
 use std::time::{Duration, Instant};
 
-use CodeFestAI::BOT_VERSION;
 use CodeFestAI::actions::Commands;
 use CodeFestAI::config::to_dollars;
 use CodeFestAI::decision::Brain;
 use CodeFestAI::net::{Event, Net};
 use CodeFestAI::protocol::{Login, State, Welcome};
-use CodeFestAI::report::{DecisionLog, MatchSummary, PerfMeter, SessionStats};
+use CodeFestAI::report::{
+    DecisionLog, MatchSummary, PerfMeter, SessionStats, TelemetryLog, TelemetrySample,
+};
+use CodeFestAI::{BOT_BUILD_ID, BOT_VERSION};
 
 /// Chờ state bao lâu trước khi coi như mất nhịp.
 const STATE_TIMEOUT: Duration = Duration::from_millis(500);
@@ -28,6 +30,27 @@ struct Args {
     verbose: bool,
     /// Ghi decision dump ra `logs/`.
     dump: bool,
+    /// Ghi state, lệnh và dự đoán mỗi tick ra `logs/`.
+    telemetry: bool,
+    /// Phân loại log theo cách khởi chạy.
+    run_mode: RunMode,
+}
+
+#[derive(Clone, Copy)]
+enum RunMode {
+    Practice,
+    Host,
+    Manual,
+}
+
+impl RunMode {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Practice => "practice",
+            Self::Host => "host",
+            Self::Manual => "manual",
+        }
+    }
 }
 
 impl Args {
@@ -36,10 +59,12 @@ impl Args {
             host: "127.0.0.1".into(),
             port: 5000,
             team: "RustBot".into(),
-            code: None,
-            password: None,
+            code: std::env::var("BOTFEST_CODE").ok(),
+            password: std::env::var("BOTFEST_PASSWORD").ok(),
             verbose: false,
             dump: false,
+            telemetry: false,
+            run_mode: RunMode::Manual,
         };
 
         let argv: Vec<String> = std::env::args().skip(1).collect();
@@ -79,10 +104,28 @@ impl Args {
                 }
                 "--verbose" | "-v" => a.verbose = true,
                 "--dump" => a.dump = true,
+                "--telemetry" => a.telemetry = true,
+                "--log-mode" => {
+                    if let Some(v) = next(i) {
+                        a.run_mode = match v.as_str() {
+                            "practice" => RunMode::Practice,
+                            "host" => RunMode::Host,
+                            "manual" => RunMode::Manual,
+                            _ => {
+                                eprintln!(
+                                    "[args] log mode khong hop le: {v}; dung practice, host hoac manual"
+                                );
+                                std::process::exit(2);
+                            }
+                        };
+                        i += 1;
+                    }
+                }
                 "--help" | "-h" => {
                     eprintln!(
                         "Dung: bot [--host <ip>] [--port <n>] [--team <ten>] \
-                         [--code <ma>] [--password <mk>] [--verbose] [--dump]"
+                         [--code <ma>] [--password <mk>] [--verbose] [--dump] [--telemetry] \
+                         [--log-mode practice|host|manual]"
                     );
                     std::process::exit(0);
                 }
@@ -97,7 +140,7 @@ impl Args {
 fn main() -> io::Result<()> {
     let args = Args::parse();
     eprintln!(
-        "[bot] ket noi toi {}:{} voi doi '{}' (bot v{BOT_VERSION})",
+        "[bot] ket noi toi {}:{} voi doi '{}' (bot v{BOT_VERSION}, build {BOT_BUILD_ID})",
         args.host, args.port, args.team
     );
 
@@ -134,12 +177,28 @@ fn main() -> io::Result<()> {
     report_welcome(&welcome);
 
     // --- Trang thai song suot tran ------------------------------------------
+    let mut telemetry = TelemetryLog::open(
+        &args.team,
+        &welcome.version,
+        BOT_VERSION,
+        BOT_BUILD_ID,
+        args.run_mode.as_str(),
+        args.telemetry,
+    );
+    telemetry.record_welcome(&welcome);
     let mut cfg = welcome.config.clone();
     let mut brain = Brain::new();
     let mut cmds = Commands::new();
     let mut perf = PerfMeter::default();
     let mut session = SessionStats::default();
-    let mut dump = DecisionLog::open(&args.team, args.dump);
+    let mut dump = DecisionLog::open(
+        &args.team,
+        &welcome.version,
+        BOT_VERSION,
+        BOT_BUILD_ID,
+        args.run_mode.as_str(),
+        args.dump,
+    );
     let mut last_tick: Option<u32> = None;
     // Ảnh chụp state cuối trận để tổng hợp báo cáo khi nhận `end`.
     let mut last_state: Option<State> = None;
@@ -150,6 +209,7 @@ fn main() -> io::Result<()> {
             match ev {
                 Event::Start(s) => {
                     cfg = s.config;
+                    telemetry.record_start(&cfg);
                     brain.reset_match();
                     perf = PerfMeter::default();
                     dump.reset_match();
@@ -163,12 +223,13 @@ fn main() -> io::Result<()> {
                     );
                 }
                 Event::End(e) => {
+                    telemetry.record_end(e.winner, &e.reason);
                     // Output B: tổng hợp trận, in một dòng, cộng vào session.
                     if let Some(s) = last_state.as_ref() {
                         let summary = summarize(&e.winner, &e.reason, s, perf.ticks);
                         eprintln!("[bot] {}", summary.one_line());
                         session.record(&summary);
-                        session.record_perf(perf.max_us);
+                        session.record_perf(perf.total_us, perf.max_us);
                     }
                     eprintln!(
                         "[bot] === het tran === winner={:?} ly do: {}",
@@ -185,6 +246,7 @@ fn main() -> io::Result<()> {
                     if session.matches > 0 {
                         eprintln!("{}", session.report());
                     }
+                    telemetry.flush();
                     net.shutdown();
                     return Ok(());
                 }
@@ -219,17 +281,35 @@ fn main() -> io::Result<()> {
             for u in state.my_units() {
                 cmds.stay(&u.name);
             }
+            brain.clear_pending_moves();
         }
 
         let line = cmds.to_json();
         if let Err(err) = net.send_raw(&line) {
             eprintln!("[bot] loi ghi lenh: {err} - dung");
+            telemetry.flush();
             net.shutdown();
             return Ok(());
         }
 
         let decide_us = started.elapsed().as_micros();
         perf.record(decide_us);
+
+        if telemetry.is_enabled() {
+            let predicted = brain.predicted_enemy_positions().collect::<Vec<_>>();
+            telemetry.record_tick(
+                state,
+                TelemetrySample {
+                    state_seq: env.seq,
+                    state_age_us: env.received_at.elapsed().as_micros(),
+                    mode: brain.arbiter.mode().as_str(),
+                    decision_us: decide_us,
+                    predicted_enemy_positions: &predicted,
+                    stuck_events: brain.stuck_events(),
+                    command_json: &line,
+                },
+            );
+        }
 
         // Decision dump: chỉ ghi tick "đáng chú ý" để file không phình.
         let interesting = state.ticks_left < 200
@@ -318,6 +398,7 @@ fn summarize(winner: &Option<u8>, reason: &str, s: &State, ticks: u32) -> MatchS
 
     MatchSummary {
         winner: *winner,
+        my_team_id: s.you,
         reason: reason.to_string(),
         my_money,
         opp_money,

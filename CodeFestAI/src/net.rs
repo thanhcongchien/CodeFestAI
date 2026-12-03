@@ -195,7 +195,7 @@ fn reader_loop(stream: TcpStream, slot: Arc<(Mutex<Slot>, Condvar)>, events: Syn
             Ok(ServerMessage::State(state)) => {
                 seq += 1;
                 let env = StateEnvelope {
-                    state,
+                    state: *state,
                     received_at: Instant::now(),
                     seq,
                 };

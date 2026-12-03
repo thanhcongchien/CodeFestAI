@@ -116,24 +116,33 @@ pub fn can_pick(state: &State, cfg: &Config, staff: &Unit, target: Pos) -> bool 
     needs_item(state, &shelf.kind)
 }
 
-/// Tổng số món còn thiếu của **mọi** đơn đội mình (trừ hàng đang mang).
-fn needs_item(state: &State, kind: &str) -> bool {
-    let Some(me) = state.me() else { return false };
-    let mut needed = 0u32;
+/// Món `kind` còn thiếu của đội mình: Σ(cần − đã giao về quầy) − đang mang − đang lấy.
+///
+/// Phải trừ `collected`: nếu không, sau khi giao xong món cuối của đơn (đang
+/// đóng gói 2 giây) Nhân viên vẫn thấy "còn cần" và đi lấy thừa một món.
+pub fn remaining_need(state: &State, kind: &str) -> i64 {
+    let Some(me) = state.me() else { return 0 };
+    let mut need = 0i64;
     for order in &me.orders {
-        needed += order.items.get(kind).copied().unwrap_or(0);
+        let want = order.items.get(kind).copied().unwrap_or(0) as i64;
+        let got = order.collected.get(kind).copied().unwrap_or(0) as i64;
+        need += (want - got).max(0);
     }
-    if needed == 0 {
-        return false;
-    }
-    // Trừ số đã mang trên tay mọi Nhân viên của đội.
-    let mut carrying = 0u32;
     for u in state.my_units() {
         if let Some(b) = &u.basket {
-            carrying += b.get(kind).copied().unwrap_or(0);
+            need -= b.get(kind).copied().unwrap_or(0) as i64;
+        }
+        if let Some(p) = &u.picking
+            && p.kind == kind
+        {
+            need -= 1;
         }
     }
-    needed > carrying
+    need
+}
+
+fn needs_item(state: &State, kind: &str) -> bool {
+    remaining_need(state, kind) > 0
 }
 
 pub fn basket_count(staff: &Unit) -> u32 {

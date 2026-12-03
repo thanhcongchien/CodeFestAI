@@ -129,6 +129,30 @@ Trong WSL (filesystem Linux, nhanh hơn `/mnt/d` nhiều):
 
 **Định nghĩa "xong"** = `cargo check` pass + `cargo clippy -- -D warnings` pass + `cargo fmt` đã chạy.
 
+### Cập nhật bot để launcher chạy code Rust mới
+
+Launcher không chạy trực tiếp source `.rs`; nó khởi chạy binary release trong `target/release/` (`CodeFestAI.exe` trên Windows). Vì vậy, sau mọi thay đổi Rust ảnh hưởng đến bot:
+
+1. Dừng các bot đang chạy trong panel; tiến trình đang chạy không tự nạp code mới.
+2. Build lại release binary cho đúng nền tảng launcher:
+
+   ```powershell
+   & "$env:USERPROFILE\.cargo\bin\cargo.exe" build --release
+   ```
+
+   Chỉ `cargo check`, `cargo test` hoặc `cargo build` debug là chưa đủ để cập nhật binary release mà launcher sử dụng.
+3. Khởi chạy lại bot từ panel. Nếu chỉ sửa Rust thì không cần restart Node launcher; nếu sửa `launcher.js` thì cần restart launcher Node.
+
+Mỗi lần biên dịch tạo `BOT_BUILD_ID` mới. Telemetry và decision dump được xếp dưới `logs/<UTC-date>/server-<welcome.version>/bot-<bot-version>/<build-id>/<practice|host|manual>/`, nên dữ liệu được tách theo ngày, phiên bản server thực tế, phiên bản bot, build Rust và chế độ chạy.
+
+Analyzer Rust đọc đệ quy telemetry JSONL, tổng hợp kết quả theo nhóm và xuất dữ liệu từng tick có state, config, command cùng nhãn kết quả trận:
+
+```powershell
+& "$env:USERPROFILE\.cargo\bin\cargo.exe" run --release --bin analyze_telemetry -- logs
+```
+
+Kết quả mặc định nằm trong `logs/<UTC-date>/analysis/`. Command đã chọn là hành vi của bot hiện tại, không phải nhãn hành động tối ưu; không tự động đổi trọng số từ một tập self-play.
+
 Môi trường đã kiểm chứng trên máy này: rustc 1.100.1, MSVC 14.44.35207, Windows SDK 10.0.22621.0, toolchain `stable-x86_64-pc-windows-msvc`.
 
 ---
@@ -207,7 +231,7 @@ Không cần bộ lint/style cầu kỳ ở giai đoạn dò luật — chỉ c�
 Tick là 100 ms và chạy 3000 lần/trận. Cấp phát `Vec`/`HashMap`/`String` mỗi tick sẽ tạo áp lực GC-free nhưng vẫn tốn allocator.
 
 - **Lưới bản đồ là `Vec<u8>` phẳng**, chỉ số `y * width + x`. Không `Vec<Vec<Cell>>`.
-- **`World` tái sử dụng buffer**: gọi `world.rebuild(state)` mỗi tick, **không** `World::build()` tạo mới. `rebuild` chỉ `fill(false)` và `clear()` trên `Vec` đã cấp phát.
+- **`World` tái sử dụng buffer**: gọi `world.rebuild(state, cfg.box_speed)` mỗi tick, **không** `World::build()` tạo mới. `rebuild` chỉ `fill(false)` và `clear()` trên `Vec` đã cấp phát.
 - **`planner::Searcher` tái sử dụng buffer**: một instance cho cả trận, `toward()` tự `reset()` cờ. Không `HashMap<Pos, _>` trong BFS.
 - **Không `HashMap<String, Vec<Pos>>`** cho hàng hoá — dùng chỉ số loại hàng (`products[i]` → `goods_of(i)`).
 - Đánh dấu ô đã thăm bằng mảng `Vec<bool>`/`Vec<u32>` theo chỉ số phẳng, không `HashSet<Pos>`.

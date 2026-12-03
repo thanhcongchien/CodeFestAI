@@ -4,7 +4,7 @@ use CodeFestAI::actions::Dir;
 use CodeFestAI::config::Config;
 use CodeFestAI::guard;
 use CodeFestAI::history::{HISTORY, History};
-use CodeFestAI::protocol::{Pos, ServerMessage, State};
+use CodeFestAI::protocol::{Pos, Projectile, ServerMessage, State, Unit};
 use CodeFestAI::rules;
 use CodeFestAI::world::World;
 
@@ -18,7 +18,7 @@ fn state() -> State {
     match serde_json::from_str::<ServerMessage>(&fixture("state-running.json"))
         .expect("parse state")
     {
-        ServerMessage::State(s) => s,
+        ServerMessage::State(s) => *s,
         _ => panic!("can State"),
     }
 }
@@ -32,7 +32,7 @@ fn cfg() -> Config {
 
 fn world_of(s: &State) -> World {
     let mut w = World::new();
-    w.rebuild(s);
+    w.rebuild(s, cfg().box_speed);
     w
 }
 
@@ -261,6 +261,92 @@ fn guard_rejects_walking_into_wall() {
     let _ = corner;
     let err = guard::check_move(&s, &w, &u, Dir::Left);
     assert!(err.is_err(), "khong duoc di vao tuong");
+}
+
+#[test]
+fn guard_rejects_box_and_kho_without_carrying_box() {
+    let mut state = State {
+        width: 10,
+        height: 8,
+        map: vec!["..........".into(); 8],
+        status: "running".into(),
+        you: 1,
+        ..Default::default()
+    };
+    state.zones.store_max_y = 5;
+    state.zones.checkout_min_y = 6;
+    let mut row = state.map[3].chars().collect::<Vec<_>>();
+    row[4] = 'x';
+    row[6] = 'K';
+    state.map[3] = row.into_iter().collect();
+    let guard_unit = Unit {
+        name: "guard".into(),
+        team: 1,
+        role: "guard".into(),
+        x: 3,
+        y: 3,
+        ..Default::default()
+    };
+    state.units.push(guard_unit.clone());
+    let mut world = World::new();
+    world.rebuild(&state, 2);
+
+    assert_eq!(
+        guard::check_move(&state, &world, &guard_unit, Dir::Right),
+        Err(guard::Downgrade::BoxObstacle)
+    );
+
+    let mut at_kho = guard_unit.clone();
+    at_kho.x = 5;
+    assert_eq!(
+        guard::check_move(&state, &world, &at_kho, Dir::Right),
+        Err(guard::Downgrade::WrongZone)
+    );
+
+    at_kho.carrying_box = true;
+    assert!(guard::check_move(&state, &world, &at_kho, Dir::Right).is_ok());
+}
+
+#[test]
+fn guard_rejects_entering_imminent_box_path() {
+    let mut state = State {
+        width: 35,
+        height: 15,
+        map: vec![".".repeat(35); 15],
+        status: "running".into(),
+        you: 1,
+        ..Default::default()
+    };
+    state.zones.store_max_y = 11;
+    state.zones.checkout_min_y = 12;
+    state.units.push(Unit {
+        name: "staff".into(),
+        team: 1,
+        role: "staff".into(),
+        x: 3,
+        y: 5,
+        ..Default::default()
+    });
+    state.flying_boxes.push(Projectile {
+        team: 2,
+        x: 2,
+        y: 5,
+        dir: "RIGHT".into(),
+        left: Some(2),
+        ..Default::default()
+    });
+
+    let cfg = Config {
+        box_speed: 2,
+        ..Default::default()
+    };
+    let mut world = World::new();
+    world.rebuild(&state, cfg.box_speed);
+
+    assert_eq!(
+        guard::check_move(&state, &world, &state.units[0], Dir::Right),
+        Err(guard::Downgrade::ProjectilePath)
+    );
 }
 
 #[test]

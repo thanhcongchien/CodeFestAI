@@ -14,11 +14,11 @@ use crate::config::Config;
 // Message server gửi về
 // ---------------------------------------------------------------------------
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(tag = "type", rename_all = "lowercase")]
 pub enum ServerMessage {
     Welcome(Welcome),
-    State(State),
+    State(Box<State>),
     Start(Start),
     End(End),
     Error(ErrorMsg),
@@ -30,7 +30,7 @@ pub enum ServerMessage {
     Unknown,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Welcome {
     #[serde(default)]
@@ -55,14 +55,14 @@ pub struct Welcome {
     pub config: Config,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Start {
     #[serde(default)]
     pub config: Config,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct End {
     #[serde(default)]
@@ -71,7 +71,7 @@ pub struct End {
     pub reason: String,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ErrorMsg {
     #[serde(default)]
@@ -82,7 +82,7 @@ pub struct ErrorMsg {
 // State
 // ---------------------------------------------------------------------------
 
-#[derive(Debug, Clone, Default, Deserialize)]
+#[derive(Debug, Clone, Default, Deserialize, Serialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct State {
     pub mode: String,
@@ -134,11 +134,11 @@ pub struct State {
     pub cart_depots: Vec<Pos>,
     pub cart_depot_areas: Vec<Rect>,
 
-    pub next_robot_in: u32,
+    pub next_robot_in: Option<u32>,
     pub egg_splash: u32,
     pub egg_splash_next_in: u32,
     pub box_range: u32,
-    pub box_range_next_in: u32,
+    pub box_range_next_in: Option<u32>,
 
     /// Số đội của bot này (1 hoặc 2).
     pub you: u8,
@@ -185,23 +185,23 @@ impl State {
     }
 }
 
-#[derive(Debug, Clone, Copy, Default, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, Deserialize, Serialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct Zone {
     pub level: u32,
-    pub next_in: u32,
+    pub next_in: Option<u32>,
     /// 5 giây cuối trước khi đóng viền tiếp theo.
     pub warn: bool,
 }
 
-#[derive(Debug, Clone, Copy, Default, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, Deserialize, Serialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct ZonesBounds {
     pub store_max_y: i32,
     pub checkout_min_y: i32,
 }
 
-#[derive(Debug, Clone, Copy, Default, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, Deserialize, Serialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct Blackout {
     pub mode: bool,
@@ -211,7 +211,7 @@ pub struct Blackout {
     pub flashlight_range: u32,
 }
 
-#[derive(Debug, Clone, Default, Deserialize)]
+#[derive(Debug, Clone, Default, Deserialize, Serialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct Shelf {
     pub x: i32,
@@ -229,7 +229,7 @@ pub struct Shelf {
     pub sale: bool,
 }
 
-#[derive(Debug, Clone, Default, Deserialize)]
+#[derive(Debug, Clone, Default, Deserialize, Serialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct FlashSale {
     pub x: i32,
@@ -240,7 +240,7 @@ pub struct FlashSale {
     pub discount: f64,
 }
 
-#[derive(Debug, Clone, Default, Deserialize)]
+#[derive(Debug, Clone, Default, Deserialize, Serialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct Counter {
     pub id: u32,
@@ -255,14 +255,14 @@ pub struct Counter {
     pub queue: Vec<Customer>,
 }
 
-#[derive(Debug, Clone, Copy, Default, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, Deserialize, Serialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct CounterLock {
     pub team: u8,
     pub ends_in: u32,
 }
 
-#[derive(Debug, Clone, Default, Deserialize)]
+#[derive(Debug, Clone, Default, Deserialize, Serialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct Customer {
     pub amount: u32,
@@ -273,7 +273,7 @@ pub struct Customer {
     pub patience: u32,
 }
 
-#[derive(Debug, Clone, Copy, Default, Deserialize, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, Default, Deserialize, Serialize, PartialEq, Eq, Hash)]
 #[serde(default, rename_all = "camelCase")]
 pub struct Pos {
     pub x: i32,
@@ -291,7 +291,7 @@ impl Pos {
     }
 }
 
-#[derive(Debug, Clone, Copy, Default, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, Deserialize, Serialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct Rect {
     pub x: i32,
@@ -307,7 +307,7 @@ impl Rect {
     }
 }
 
-#[derive(Debug, Clone, Default, Deserialize)]
+#[derive(Debug, Clone, Default, Deserialize, Serialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct DirCell {
     pub x: i32,
@@ -315,14 +315,14 @@ pub struct DirCell {
     pub dir: String,
 }
 
-#[derive(Debug, Clone, Default, Deserialize)]
+#[derive(Debug, Clone, Default, Deserialize, Serialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct Escalator {
     pub dir: String,
     pub cells: Vec<Pos>,
 }
 
-#[derive(Debug, Clone, Default, Deserialize)]
+#[derive(Debug, Clone, Default, Deserialize, Serialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct Elevator {
     pub id: u32,
@@ -333,7 +333,7 @@ pub struct Elevator {
     pub doors: Vec<ElevatorDoor>,
 }
 
-#[derive(Debug, Clone, Default, Deserialize)]
+#[derive(Debug, Clone, Default, Deserialize, Serialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct ElevatorDoor {
     pub state: String,
@@ -342,7 +342,7 @@ pub struct ElevatorDoor {
     pub closed_in: u32,
 }
 
-#[derive(Debug, Clone, Default, Deserialize)]
+#[derive(Debug, Clone, Default, Deserialize, Serialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct Team {
     pub id: u8,
@@ -390,7 +390,7 @@ pub struct Team {
     pub orders: Vec<Order>,
 }
 
-#[derive(Debug, Clone, Default, Deserialize)]
+#[derive(Debug, Clone, Default, Deserialize, Serialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct Order {
     /// Tên Thu ngân giữ đơn: `manager` hoặc `manager2`.
@@ -411,7 +411,7 @@ pub struct Order {
     pub total: u32,
 }
 
-#[derive(Debug, Clone, Default, Deserialize)]
+#[derive(Debug, Clone, Default, Deserialize, Serialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct Unit {
     pub id: String,
@@ -457,7 +457,7 @@ impl Unit {
     }
 }
 
-#[derive(Debug, Clone, Default, Deserialize)]
+#[derive(Debug, Clone, Default, Deserialize, Serialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct Picking {
     #[serde(rename = "type")]
@@ -467,7 +467,7 @@ pub struct Picking {
     pub shelf: Pos,
 }
 
-#[derive(Debug, Clone, Default, Deserialize)]
+#[derive(Debug, Clone, Default, Deserialize, Serialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct Lifting {
     pub x: i32,
@@ -476,14 +476,14 @@ pub struct Lifting {
     pub total: u32,
 }
 
-#[derive(Debug, Clone, Default, Deserialize)]
+#[derive(Debug, Clone, Default, Deserialize, Serialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct InElevator {
     pub to: Pos,
     pub out_in: u32,
 }
 
-#[derive(Debug, Clone, Default, Deserialize)]
+#[derive(Debug, Clone, Default, Deserialize, Serialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct Robot {
     pub id: u32,
@@ -495,7 +495,7 @@ pub struct Robot {
     pub stunned: u32,
 }
 
-#[derive(Debug, Clone, Default, Deserialize)]
+#[derive(Debug, Clone, Default, Deserialize, Serialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct FloorItem {
     pub x: i32,
@@ -504,7 +504,7 @@ pub struct FloorItem {
     pub kind: String,
 }
 
-#[derive(Debug, Clone, Default, Deserialize)]
+#[derive(Debug, Clone, Default, Deserialize, Serialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct Thief {
     pub id: u32,
@@ -516,7 +516,7 @@ pub struct Thief {
     pub stunned: u32,
 }
 
-#[derive(Debug, Clone, Default, Deserialize)]
+#[derive(Debug, Clone, Default, Deserialize, Serialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct Leak {
     pub id: u32,
@@ -525,7 +525,7 @@ pub struct Leak {
     pub ends_in: u32,
 }
 
-#[derive(Debug, Clone, Default, Deserialize)]
+#[derive(Debug, Clone, Default, Deserialize, Serialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct Trap {
     pub id: u32,
@@ -537,7 +537,7 @@ pub struct Trap {
     pub expires_in: u32,
 }
 
-#[derive(Debug, Clone, Default, Deserialize)]
+#[derive(Debug, Clone, Default, Deserialize, Serialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct Fire {
     pub team: u8,
@@ -545,7 +545,7 @@ pub struct Fire {
     pub ends_in: u32,
 }
 
-#[derive(Debug, Clone, Default, Deserialize)]
+#[derive(Debug, Clone, Default, Deserialize, Serialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct Zap {
     pub team: u8,
@@ -556,7 +556,7 @@ pub struct Zap {
     pub ends_in: u32,
 }
 
-#[derive(Debug, Clone, Default, Deserialize)]
+#[derive(Debug, Clone, Default, Deserialize, Serialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct Director {
     pub x: i32,
@@ -567,7 +567,7 @@ pub struct Director {
     pub stunned: u32,
 }
 
-#[derive(Debug, Clone, Default, Deserialize)]
+#[derive(Debug, Clone, Default, Deserialize, Serialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct Coin {
     pub x: i32,
@@ -576,7 +576,7 @@ pub struct Coin {
 }
 
 /// Cà chua / thùng / xe đẩy đang bay.
-#[derive(Debug, Clone, Default, Deserialize)]
+#[derive(Debug, Clone, Default, Deserialize, Serialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct Projectile {
     pub id: u32,
@@ -584,9 +584,10 @@ pub struct Projectile {
     pub x: i32,
     pub y: i32,
     pub dir: String,
+    pub left: Option<u32>,
 }
 
-#[derive(Debug, Clone, Default, Deserialize)]
+#[derive(Debug, Clone, Default, Deserialize, Serialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct Drop {
     pub x: i32,

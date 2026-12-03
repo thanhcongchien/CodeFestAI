@@ -28,6 +28,7 @@ pub mod decision;
 pub mod guard;
 pub mod history;
 pub mod net;
+pub mod order_loop;
 pub mod pathfind;
 pub mod protocol;
 pub mod report;
@@ -39,6 +40,9 @@ pub mod world;
 
 /// Phiên bản tài liệu bot được viết theo.
 pub const BOT_VERSION: &str = "1.0.5";
+
+/// ID duy nhất cho lần build này, do `build.rs` tạo.
+pub const BOT_BUILD_ID: &str = env!("BOT_BUILD_ID");
 
 /// Ngân sách thời gian cho tầng quyết định trong một tick.
 pub const DECIDE_BUDGET: std::time::Duration = std::time::Duration::from_millis(60);

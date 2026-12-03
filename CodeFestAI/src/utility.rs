@@ -16,8 +16,9 @@ use crate::config::Config;
 use crate::history::History;
 use crate::protocol::{Pos, State, Unit};
 use crate::rules;
+use crate::scoring;
 use crate::strategy::Mode;
-use crate::world::World;
+use crate::world::{Cell, World};
 
 /// Bối cảnh để chấm điểm.
 pub struct Ctx<'a> {
@@ -37,8 +38,14 @@ pub struct Ctx<'a> {
 /// **Ưu tiên cứng:** nếu Nhân viên đang đứng sát kệ có món mình cần thì chỉ
 /// sinh `Pick` cho hướng đó. Di chuyển lúc này sẽ làm mất cơ hội lấy hàng —
 /// `pick` phải gửi lại mỗi tick cho tới khi server xong.
-pub fn candidates(state: &State, world: &World, cfg: &Config, unit: &Unit) -> Vec<Action> {
-    let mut out = Vec::with_capacity(16);
+pub fn candidates_into(
+    state: &State,
+    world: &World,
+    cfg: &Config,
+    unit: &Unit,
+    out: &mut Vec<Action>,
+) {
+    out.clear();
 
     // --- Ưu tiên cứng: đang cầm cà chua nhưng cần lấy hàng → ném cho trống tay ---
     // Luật: đang cầm cà chua thì KHÔNG lấy được hàng ở kệ khác. Khi đội còn đơn
@@ -53,7 +60,7 @@ pub fn candidates(state: &State, world: &World, cfg: &Config, unit: &Unit) -> Ve
         for d in Dir::all() {
             if egg_throw_safe(state, unit.pos(), d) {
                 out.push(Action::Throw(d));
-                return out;
+                return;
             }
         }
     }
@@ -66,7 +73,7 @@ pub fn candidates(state: &State, world: &World, cfg: &Config, unit: &Unit) -> Ve
             if rules::can_pick(state, cfg, unit, t) {
                 // Chỉ trả về đúng một hành động: pick. Không cho di chuyển.
                 out.push(Action::Pick(d));
-                return out;
+                return;
             }
         }
     }
@@ -78,7 +85,7 @@ pub fn candidates(state: &State, world: &World, cfg: &Config, unit: &Unit) -> Ve
             let t = Pos::new(unit.x + dx, unit.y + dy);
             if world.cell(t) == crate::world::Cell::Box {
                 out.push(Action::Lift(d));
-                return out;
+                return;
             }
         }
     }
@@ -94,7 +101,7 @@ pub fn candidates(state: &State, world: &World, cfg: &Config, unit: &Unit) -> Ve
     {
         // Đứng yên để server nhận đơn / đóng gói.
         out.push(Action::Stay);
-        return out;
+        return;
     }
 
     // Di chuyển: 4 hướng + đứng yên.
@@ -134,9 +141,136 @@ pub fn candidates(state: &State, world: &World, cfg: &Config, unit: &Unit) -> Ve
         }
         _ => {}
     }
+}
 
-    let _ = (state, world);
-    out
+/// Chọn đòn chỉ khi có mục tiêu hiện tại và luật xác nhận đòn hợp lệ.
+pub fn immediate_combat(ctx: &Ctx, unit: &Unit) -> Option<Action> {
+    if unit.role == "staff" {
+        for dir in [Dir::Left, Dir::Right] {
+            let (dx, dy) = dir.delta();
+            if rules::can_punch(ctx.state, ctx.cfg, unit, (dx, dy)) {
+                return Some(Action::Punch(dir));
+            }
+        }
+    }
+
+    if unit.has_egg && rules::can_throw_egg(ctx.state, unit) {
+        for dir in Dir::all() {
+            let delta = dir.delta();
+            let blocked = |p| projectile_blocked(ctx.world, p);
+            if !scoring::egg_throw_is_safe(ctx.state, ctx.cfg, unit.pos(), delta, &blocked) {
+                continue;
+            }
+            if egg_path_hits_ally(ctx, unit.pos(), delta) {
+                continue;
+            }
+            let impact = egg_impact(ctx.world, unit.pos(), delta);
+            if egg_splash_hits_enemy(ctx, impact, delta) {
+                return Some(Action::Throw(dir));
+            }
+        }
+    }
+
+    if unit.carrying_box && rules::can_throw_box(ctx.state, unit) {
+        for dir in Dir::all() {
+            if ray_has_enemy(ctx, unit.pos(), dir, ctx.state.box_range) {
+                return Some(Action::Throw(dir));
+            }
+        }
+    }
+
+    None
+}
+
+fn projectile_blocked(world: &World, p: Pos) -> bool {
+    !matches!(world.cell(p), Cell::Free)
+}
+
+fn egg_impact(world: &World, from: Pos, (dx, dy): (i32, i32)) -> Pos {
+    let mut impact = from;
+    let mut distance = 3;
+    loop {
+        let next = Pos::new(impact.x + dx * distance, impact.y + dy * distance);
+        if projectile_blocked(world, next) {
+            return impact;
+        }
+        impact = next;
+        distance = 2;
+        if impact.dist(from) > 40 {
+            return impact;
+        }
+    }
+}
+
+fn egg_path_hits_ally(ctx: &Ctx, from: Pos, (dx, dy): (i32, i32)) -> bool {
+    let mut position = from;
+    let mut distance = 3;
+    loop {
+        let next = Pos::new(position.x + dx * distance, position.y + dy * distance);
+        if projectile_blocked(ctx.world, next) {
+            return false;
+        }
+        if ctx
+            .state
+            .units
+            .iter()
+            .any(|unit| unit.team == ctx.state.you && unit.pos() == next)
+        {
+            return true;
+        }
+        position = next;
+        distance = 2;
+        if position.dist(from) > 40 {
+            return false;
+        }
+    }
+}
+
+fn egg_splash_hits_enemy(ctx: &Ctx, impact: Pos, (dx, dy): (i32, i32)) -> bool {
+    let half = (scoring::egg_splash_width(ctx.cfg, ctx.state) - 1) / 2;
+    if ctx
+        .state
+        .units
+        .iter()
+        .any(|u| u.team != ctx.state.you && u.pos() == impact)
+    {
+        return true;
+    }
+    let (px, py) = (-dy, dx);
+    for sign in [-1, 1] {
+        for distance in 1..=half {
+            let p = Pos::new(
+                impact.x + px * distance * sign,
+                impact.y + py * distance * sign,
+            );
+            if projectile_blocked(ctx.world, p) {
+                break;
+            }
+            if ctx
+                .state
+                .units
+                .iter()
+                .any(|u| u.team != ctx.state.you && u.pos() == p)
+            {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+fn ray_has_enemy(ctx: &Ctx, from: Pos, dir: Dir, range: u32) -> bool {
+    let (dx, dy) = dir.delta();
+    for distance in 1..=range.min(40) as i32 {
+        let p = Pos::new(from.x + dx * distance, from.y + dy * distance);
+        if projectile_blocked(ctx.world, p) {
+            return false;
+        }
+        if let Some(unit) = ctx.state.units.iter().find(|unit| unit.pos() == p) {
+            return unit.team != ctx.state.you;
+        }
+    }
+    false
 }
 
 // ---------------------------------------------------------------------------
@@ -163,7 +297,7 @@ fn has_order_to_fill(state: &State, unit: &Unit) -> bool {
 }
 
 /// Ném cà chua theo `d` có an toàn (không trúng người nhà) không.
-fn egg_throw_safe(state: &State, from: Pos, d: Dir) -> bool {
+pub fn egg_throw_safe(state: &State, from: Pos, d: Dir) -> bool {
     let (dx, dy) = d.delta();
     // Mô phỏng thô: bay 3 ô rồi 2 ô/tick tới khi gặp tường/kệ; sau đó lan 1 ô
     // mỗi bên vuông góc. Ở đây chỉ cần chắc chắn không có người nhà trên tia
@@ -398,8 +532,7 @@ pub fn score(ctx: &Ctx, unit: &Unit, a: Action) -> f32 {
 ///
 /// Buffer `buf` tái sử dụng để không cấp phát mỗi tick.
 pub fn best_action(ctx: &Ctx, unit: &Unit, buf: &mut Vec<Action>) -> Action {
-    buf.clear();
-    buf.extend(candidates(ctx.state, ctx.world, ctx.cfg, unit));
+    candidates_into(ctx.state, ctx.world, ctx.cfg, unit, buf);
 
     let mut best: Option<(f32, Action)> = None;
     for &a in buf.iter() {

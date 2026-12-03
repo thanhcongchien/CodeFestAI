@@ -5,33 +5,71 @@
 //!
 //! ```text
 //! Selector
-//! ├─ Sequence [stunned?] → STAY               (phản xạ cứng)
-//! ├─ Sequence [đứng ô chết?] → thoát hiểm      (phản xạ cứng)
-//! └─ Utility AI → chọn hành động điểm cao nhất  (đổi chiến thuật mượt)
+//! ├─ stunned / đang thao tác → STAY             (phản xạ cứng)
+//! ├─ đứng ô chết → thoát hiểm                    (phản xạ cứng)
+//! ├─ Hunt + đòn hợp lệ → đánh                    (cơ hội tức thời)
+//! ├─ vòng kinh tế / thuê lại / rescue → hành động vai trò
+//! └─ Utility AI → fallback khi không có mục tiêu
 //! ```
 //!
-//! Hai nhánh đầu là **phản xạ không cần chấm điểm** — đúng vai trò của BT.
-//! Nhánh cuối dùng **Utility AI** (mô hình `big-brain`) để chọn hành động,
-//! không còn `if/else` mệnh lệnh theo vai.
+//! Các nhánh ưu tiên bảo toàn hành động có tiến độ; Utility AI xử lý phần
+//! không có mục tiêu kinh tế hoặc chiến thuật rõ ràng.
+
+use serde::Serialize;
 
 use crate::actions::{Action, Commands, Dir};
 use crate::config::Config;
 use crate::history::History;
-use crate::pathfind::{AStar, BASE_COST, CostMap, IMPASSABLE};
+use crate::order_loop;
+use crate::pathfind::{AStar, BASE_COST, CostMap, Flood, IMPASSABLE};
 use crate::protocol::{Pos, State, Unit};
 use crate::strategy::{Arbiter, Mode};
 use crate::utility::{self, Ctx};
 use crate::world::World;
+
+const MOVE_FAILURES_BEFORE_AVOID: u8 = 2;
+const TEMP_BLOCKED_TICKS: u32 = 20;
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StuckEvent {
+    pub tick: u32,
+    pub unit: String,
+    pub from: Pos,
+    pub target: Pos,
+    pub direction: &'static str,
+    pub failures: u8,
+    pub target_unknown: bool,
+}
+
+#[derive(Clone, Copy)]
+struct PendingMove {
+    tick: u32,
+    from: Pos,
+    target: Pos,
+    direction: Dir,
+}
+
+#[derive(Default)]
+struct MovementTrack {
+    name: String,
+    pending: Option<PendingMove>,
+    failed_target: Pos,
+    failures: u8,
+}
 
 /// Toàn bộ trạng thái tái sử dụng giữa các tick.
 pub struct Brain {
     pub world: World,
     pub costs: CostMap,
     pub a_star: AStar,
+    pub flood: Flood,
     pub history: History,
     pub arbiter: Arbiter,
     /// Buffer cho Utility AI — tái sử dụng, không cấp phát mỗi tick.
     action_buf: Vec<Action>,
+    movement_tracks: Vec<MovementTrack>,
+    stuck_events: Vec<StuckEvent>,
 }
 
 impl Default for Brain {
@@ -46,9 +84,12 @@ impl Brain {
             world: World::new(),
             costs: CostMap::new(),
             a_star: AStar::new(1.25),
+            flood: Flood::new(),
             history: History::new(),
             arbiter: Arbiter::default(),
             action_buf: Vec::with_capacity(32),
+            movement_tracks: Vec::with_capacity(5),
+            stuck_events: Vec::with_capacity(2),
         }
     }
 
@@ -56,14 +97,33 @@ impl Brain {
         self.world = World::new();
         self.costs = CostMap::new();
         self.a_star = AStar::new(1.25);
+        self.flood = Flood::new();
         self.history.reset();
         self.arbiter = Arbiter::default();
         self.action_buf.clear();
+        self.movement_tracks.clear();
+        self.stuck_events.clear();
+    }
+
+    pub fn predicted_enemy_positions(&self) -> impl Iterator<Item = Pos> + '_ {
+        self.history.predicted_next()
+    }
+
+    pub fn stuck_events(&self) -> &[StuckEvent] {
+        &self.stuck_events
+    }
+
+    pub fn clear_pending_moves(&mut self) {
+        for track in &mut self.movement_tracks {
+            track.pending = None;
+            track.failures = 0;
+        }
     }
 
     /// Chạy chuỗi quyết định cho một tick (selector BT + utility AI).
     pub fn think(&mut self, state: &State, cfg: &Config, cmds: &mut Commands) {
-        self.world.rebuild(state);
+        self.world.rebuild(state, cfg.box_speed);
+        self.reconcile_movement(state);
         self.history.record(state);
 
         let mode = self.arbiter.update_with(state, cfg);
@@ -78,7 +138,98 @@ impl Brain {
                 mode,
                 history: &self.history,
             };
-            apply(&ctx, unit, action, cmds);
+            let moved = apply(&ctx, unit, action, cmds);
+            self.record_movement_intent(state, unit, moved);
+        }
+    }
+
+    fn reconcile_movement(&mut self, state: &State) {
+        self.stuck_events.clear();
+        for track in &mut self.movement_tracks {
+            let Some(pending) = track.pending.take() else {
+                continue;
+            };
+            let Some(unit) = state.unit(&track.name) else {
+                track.failures = 0;
+                continue;
+            };
+
+            let consecutive_tick = state.tick == pending.tick.saturating_add(1);
+            let no_progress = consecutive_tick
+                && unit.pos() == pending.from
+                && unit.move_cooldown <= 0.01
+                && unit.stunned == 0
+                && !unit.shocked
+                && unit.picking.is_none()
+                && unit.lifting.is_none()
+                && unit.riding.is_none();
+
+            if !no_progress {
+                track.failures = 0;
+                continue;
+            }
+
+            if track.failed_target == pending.target {
+                track.failures = track.failures.saturating_add(1);
+            } else {
+                track.failed_target = pending.target;
+                track.failures = 1;
+            }
+
+            if track.failures >= MOVE_FAILURES_BEFORE_AVOID {
+                let until = state.tick.saturating_add(TEMP_BLOCKED_TICKS);
+                self.world.mark_temporarily_blocked(pending.target, until);
+                self.stuck_events.push(StuckEvent {
+                    tick: state.tick,
+                    unit: track.name.clone(),
+                    from: pending.from,
+                    target: pending.target,
+                    direction: pending.direction.as_str(),
+                    failures: track.failures,
+                    target_unknown: self.world.cell(pending.target) == crate::world::Cell::Unknown
+                        || self.world.is_unseen(pending.target),
+                });
+                track.failures = 0;
+            }
+        }
+    }
+
+    fn record_movement_intent(&mut self, state: &State, unit: &Unit, direction: Option<Dir>) {
+        let track_index = self
+            .movement_tracks
+            .iter()
+            .position(|track| track.name == unit.name);
+        let index = match track_index {
+            Some(index) => index,
+            None => {
+                self.movement_tracks.push(MovementTrack {
+                    name: unit.name.clone(),
+                    ..MovementTrack::default()
+                });
+                self.movement_tracks.len() - 1
+            }
+        };
+        let track = &mut self.movement_tracks[index];
+        let eligible = unit.move_cooldown <= 0.01
+            && unit.stunned == 0
+            && !unit.shocked
+            && unit.picking.is_none()
+            && unit.lifting.is_none()
+            && unit.riding.is_none();
+
+        track.pending = direction
+            .filter(|direction| !direction.is_stay() && eligible)
+            .map(|direction| {
+                let (dx, dy) = direction.delta();
+                PendingMove {
+                    tick: state.tick,
+                    from: unit.pos(),
+                    target: Pos::new(unit.x + dx, unit.y + dy),
+                    direction,
+                }
+            });
+        if track.pending.is_none() {
+            track.failures = 0;
         }
     }
 
@@ -89,15 +240,31 @@ impl Brain {
             return Action::Stay;
         }
 
-        // Nhánh 2: đang lấy hàng / nhấc thùng → PHẢI đứng yên.
-        // Luật: rời ô là huỷ lượt lấy. Utility AI không được di chuyển lúc này.
+        // Nhánh 2: ô sắp bị đánh trúng hoặc sắp bị bo → thoát hiểm trước.
+        let here = unit.pos();
+        let urgent_zone = state.zone.warn
+            && self
+                .world
+                .is_next_zone_ring(here, state.zone.level, state.zones.store_max_y);
+        if (self.world.is_danger(here)
+            || self.world.is_closing(here)
+            || urgent_zone
+            || (!self.world.walkable(here) && unit.in_elevator.is_none()))
+            && let Some(dir) =
+                escape_step(state, cfg, &self.world, &self.costs, &mut self.flood, unit)
+        {
+            return Action::Move(dir);
+        }
+
+        // Nhánh 3: đang lấy hàng / nhấc thùng → đứng yên nếu không nguy hiểm.
+        // Rời ô sẽ huỷ thao tác, nhưng vẫn tốt hơn để nhân vật bị loại.
         if unit.picking.is_some() || unit.lifting.is_some() {
             return Action::Stay;
         }
 
-        // Nhánh 3: đứng ô chết → thoát hiểm ngay, không bàn chiến thuật.
-        let here = unit.pos();
-        if self.world.is_danger(here) || self.world.is_closing(here) {
+        // Nhánh 4: ưu tiên đòn đánh chắc chắn khi Hunt, nhưng không bỏ vòng
+        // kiếm tiền chỉ vì đối thủ đang gần mốc thắng.
+        if mode == Mode::Hunt {
             let ctx = Ctx {
                 state,
                 world: &self.world,
@@ -105,12 +272,18 @@ impl Brain {
                 mode,
                 history: &self.history,
             };
-            if let Some(dir) = escape_step(&ctx, unit) {
-                return Action::Move(dir);
+            if let Some(action) = utility::immediate_combat(&ctx, unit) {
+                return action;
             }
         }
 
-        // Nhánh 4: Utility AI — chấm điểm mọi ứng viên, chọn cao nhất.
+        if let Some(action) =
+            order_loop::plan(state, cfg, &self.world, &self.costs, &mut self.flood, unit)
+        {
+            return action;
+        }
+
+        // Nhánh 5: Utility AI — chấm điểm mọi ứng viên, chọn cao nhất.
         let ctx = Ctx {
             state,
             world: &self.world,
@@ -220,35 +393,61 @@ impl Brain {
 }
 
 /// Thoát hiểm: trả hướng ra ô an toàn.
-fn escape_step(ctx: &Ctx, unit: &Unit) -> Option<Dir> {
+fn escape_step(
+    state: &State,
+    cfg: &Config,
+    world: &World,
+    costs: &CostMap,
+    flood: &mut Flood,
+    unit: &Unit,
+) -> Option<Dir> {
     let here = unit.pos();
+    let rescue = state
+        .me()
+        .map(|me| crate::rules::in_rescue(state, cfg, me))
+        .unwrap_or(false);
+    flood.run(costs, here, &|p| {
+        order_loop::cell_blocked(state, world, unit, rescue, p)
+    });
 
-    for (dir, next) in ctx.world.neighbors(here) {
-        if ctx.world.safe(next) && ctx.world.free_for(next) {
-            return Some(dir);
+    let evacuating_zone =
+        state.zone.warn && world.is_next_zone_ring(here, state.zone.level, state.zones.store_max_y);
+    let mut best: Option<(u32, Pos)> = None;
+    for y in 0..world.height {
+        for x in 0..world.width {
+            let target = Pos::new(x, y);
+            if !world.safe(target) || !world.free_for(target) {
+                continue;
+            }
+            if evacuating_zone
+                && target.y != state.zones.store_max_y
+                && (target.x <= state.zone.level as i32 + 1
+                    || target.x >= world.width - 2 - state.zone.level as i32
+                    || target.y <= state.zone.level as i32 + 1)
+            {
+                continue;
+            }
+            let Some(distance) = flood.dist(target) else {
+                continue;
+            };
+            if distance == 0 {
+                continue;
+            }
+            if best.is_none_or(|(best_distance, _)| distance < best_distance) {
+                best = Some((distance, target));
+            }
         }
     }
-    ctx.world
-        .neighbors(here)
-        .max_by_key(|(_, p)| {
-            let mut s = 0;
-            if ctx.world.safe(*p) {
-                s += 10;
-            }
-            if ctx.world.free_for(*p) {
-                s += 5;
-            }
-            s
-        })
-        .map(|(d, _)| d)
+    best.and_then(|(_, target)| flood.first_step(target))
 }
 
 /// Chuyển `Action` thành lệnh thực, ghi vào `Commands`. Guardrail chạy ở đây.
-fn apply(ctx: &Ctx, unit: &Unit, a: Action, cmds: &mut Commands) {
+fn apply(ctx: &Ctx, unit: &Unit, a: Action, cmds: &mut Commands) -> Option<Dir> {
     match a {
         Action::Move(dir) => {
             let safe_dir = crate::guard::sanitize(ctx.state, ctx.world, unit, dir);
             cmds.move_dir(&unit.name, safe_dir);
+            (!safe_dir.is_stay()).then_some(safe_dir)
         }
         // Với hành động không phải di chuyển, guardrail không đổi hướng
         // nhưng vẫn đảm bảo không gửi lệnh tự sát rõ ràng.
@@ -260,15 +459,126 @@ fn apply(ctx: &Ctx, unit: &Unit, a: Action, cmds: &mut Commands) {
             } else {
                 cmds.stay(&unit.name);
             }
+            None
         }
-        Action::Lift(dir) => cmds.lift(&unit.name, dir),
-        Action::Throw(dir) => cmds.throw(&unit.name, dir),
-        Action::Push(dir) => cmds.push(&unit.name, dir),
-        Action::TrapHere => cmds.trap_here(&unit.name),
-        Action::ThrowTrap(dir, dist) => cmds.throw_trap(&unit.name, dir, Some(dist)),
-        Action::Punch(dir) => cmds.punch(&unit.name, dir),
-        Action::Hire(role) => cmds.hire(&unit.name, role),
-        Action::Cancel => cmds.cancel(&unit.name),
-        Action::Stay => cmds.stay(&unit.name),
+        Action::Lift(dir) => {
+            cmds.lift(&unit.name, dir);
+            None
+        }
+        Action::Throw(dir) => {
+            cmds.throw(&unit.name, dir);
+            None
+        }
+        Action::Push(dir) => {
+            cmds.push(&unit.name, dir);
+            None
+        }
+        Action::TrapHere => {
+            cmds.trap_here(&unit.name);
+            None
+        }
+        Action::ThrowTrap(dir, dist) => {
+            cmds.throw_trap(&unit.name, dir, Some(dist));
+            None
+        }
+        Action::Punch(dir) => {
+            cmds.punch(&unit.name, dir);
+            None
+        }
+        Action::Hire(role) => {
+            cmds.hire(&unit.name, role);
+            None
+        }
+        Action::Cancel => {
+            cmds.cancel(&unit.name);
+            None
+        }
+        Action::Stay => {
+            cmds.stay(&unit.name);
+            None
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn repeated_failed_move_marks_unknown_target_and_emits_trace() {
+        let mut state = State {
+            width: 8,
+            height: 7,
+            map: vec!["........".into(); 7],
+            status: "running".into(),
+            you: 1,
+            ..Default::default()
+        };
+        state.zones.store_max_y = 5;
+        let mut row = vec!['.'; 8];
+        row[3] = '?';
+        state.map[2] = row.into_iter().collect();
+        let unit = Unit {
+            name: "staff".into(),
+            team: 1,
+            role: "staff".into(),
+            x: 2,
+            y: 2,
+            ..Default::default()
+        };
+        state.units.push(unit.clone());
+        let target = Pos::new(3, 2);
+
+        let mut brain = Brain::new();
+        brain.world.rebuild(&state, 2);
+        brain.record_movement_intent(&state, &unit, Some(Dir::Right));
+
+        state.tick = 1;
+        brain.world.rebuild(&state, 2);
+        brain.reconcile_movement(&state);
+        assert!(brain.stuck_events().is_empty());
+        brain.record_movement_intent(&state, &unit, Some(Dir::Right));
+
+        state.tick = 2;
+        brain.world.rebuild(&state, 2);
+        brain.reconcile_movement(&state);
+
+        assert_eq!(brain.stuck_events().len(), 1);
+        assert_eq!(brain.stuck_events()[0].target, target);
+        assert!(brain.stuck_events()[0].target_unknown);
+        assert_eq!(brain.stuck_events()[0].failures, MOVE_FAILURES_BEFORE_AVOID);
+        assert!(!brain.world.walkable(target));
+    }
+
+    #[test]
+    fn skipped_state_does_not_count_as_a_failed_move() {
+        let mut state = State {
+            width: 8,
+            height: 7,
+            map: vec!["........".into(); 7],
+            status: "running".into(),
+            you: 1,
+            ..Default::default()
+        };
+        state.zones.store_max_y = 5;
+        let unit = Unit {
+            name: "staff".into(),
+            team: 1,
+            role: "staff".into(),
+            x: 2,
+            y: 2,
+            ..Default::default()
+        };
+        state.units.push(unit.clone());
+
+        let mut brain = Brain::new();
+        brain.world.rebuild(&state, 2);
+        brain.record_movement_intent(&state, &unit, Some(Dir::Right));
+        state.tick = 2;
+        brain.world.rebuild(&state, 2);
+        brain.reconcile_movement(&state);
+
+        assert!(brain.stuck_events().is_empty());
+        assert!(brain.world.walkable(Pos::new(3, 2)));
     }
 }

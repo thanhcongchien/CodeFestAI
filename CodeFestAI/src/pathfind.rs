@@ -8,14 +8,17 @@
 //! nhưng hệ số 1.2–1.5 giảm số node mở rộng đáng kể mà đường đi chỉ dài hơn vài
 //! phần trăm — đánh đổi đúng cho ngân sách 60 ms/tick.
 
-use std::collections::VecDeque;
+use std::cmp::Reverse;
+use std::collections::{BinaryHeap, VecDeque};
 
 use crate::actions::Dir;
 use crate::protocol::Pos;
-use crate::world::World;
+use crate::world::{Cell, World};
 
 /// Chi phí mặc định để bước vào một ô.
 pub const BASE_COST: u16 = 10;
+/// Cost of walking into a tile the agent cannot currently verify.
+pub const UNKNOWN_COST: u16 = BASE_COST * 5;
 /// Chi phí coi như không đi được (tường, kệ, ô sắp bị bo).
 pub const IMPASSABLE: u16 = u16::MAX;
 
@@ -54,7 +57,11 @@ impl CostMap {
                 let p = Pos::new(x as i32, y as i32);
                 let i = y * self.width + x;
                 self.cost[i] = if world.walkable(p) {
-                    BASE_COST
+                    if world.cell(p) == Cell::Unknown || world.is_unseen(p) {
+                        UNKNOWN_COST
+                    } else {
+                        BASE_COST
+                    }
                 } else {
                     IMPASSABLE
                 };
@@ -303,5 +310,116 @@ impl AStar {
     /// Chi phí đường đi tới `goal` mà không cần hướng.
     pub fn cost_to(&mut self, costs: &CostMap, from: Pos, goal: Pos) -> Option<u32> {
         self.find(costs, from, goal, &|_| false).map(|p| p.cost)
+    }
+}
+
+/// Dijkstra toàn lưới: **một lượt** tính chi phí và hướng bước đầu tới *mọi* ô.
+///
+/// Vòng đơn hàng cần so sánh nhiều đích (mọi kệ cần lấy, 2 ô giao hàng...).
+/// Chạy A* cho từng đích tốn hàng chục lượt/tick; flood chỉ tốn một lượt
+/// (~525 ô) rồi tra `dist`/`first_step` O(1).
+pub struct Flood {
+    dist: Vec<u32>,
+    /// Hướng bước đầu tiên từ gốc tới ô này (chỉ số `Dir::from_byte`).
+    first: Vec<u8>,
+    heap: BinaryHeap<Reverse<(u32, u32)>>,
+    width: usize,
+    height: usize,
+    start: usize,
+}
+
+impl Default for Flood {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Flood {
+    pub fn new() -> Self {
+        Self {
+            dist: Vec::new(),
+            first: Vec::new(),
+            heap: BinaryHeap::new(),
+            width: 0,
+            height: 0,
+            start: usize::MAX,
+        }
+    }
+
+    #[inline]
+    fn idx(&self, p: Pos) -> Option<usize> {
+        if p.x < 0 || p.y < 0 || (p.x as usize) >= self.width || (p.y as usize) >= self.height {
+            return None;
+        }
+        Some(p.y as usize * self.width + p.x as usize)
+    }
+
+    /// Tính chi phí từ `from` tới mọi ô. `blocked(p)` chặn thêm ô theo ngữ cảnh
+    /// (người đang đứng, vùng cấm theo vai). Ô gốc không bị kiểm tra.
+    pub fn run(&mut self, costs: &CostMap, from: Pos, blocked: &dyn Fn(Pos) -> bool) {
+        self.width = costs.width;
+        self.height = costs.height;
+        let n = self.width * self.height;
+        if self.dist.len() < n {
+            self.dist.resize(n, u32::MAX);
+            self.first.resize(n, 4);
+        }
+        self.dist[..n].fill(u32::MAX);
+        self.heap.clear();
+
+        let Some(start) = self.idx(from) else {
+            self.start = usize::MAX;
+            return;
+        };
+        self.start = start;
+        self.dist[start] = 0;
+        self.heap.push(Reverse((0, start as u32)));
+
+        while let Some(Reverse((d, ci))) = self.heap.pop() {
+            let ci = ci as usize;
+            if d > self.dist[ci] {
+                continue;
+            }
+            let cur = Pos::new((ci % self.width) as i32, (ci / self.width) as i32);
+            for (bit, dir) in Dir::all().into_iter().enumerate() {
+                let (dx, dy) = dir.delta();
+                let next = Pos::new(cur.x + dx, cur.y + dy);
+                let Some(ni) = self.idx(next) else { continue };
+                let step = costs.cost[ni];
+                if step == IMPASSABLE || blocked(next) {
+                    continue;
+                }
+                let nd = d + step as u32;
+                if nd < self.dist[ni] {
+                    self.dist[ni] = nd;
+                    self.first[ni] = if ci == start {
+                        bit as u8
+                    } else {
+                        self.first[ci]
+                    };
+                    self.heap.push(Reverse((nd, ni as u32)));
+                }
+            }
+        }
+    }
+
+    /// Chi phí tới `p`, `None` nếu không tới được (hoặc `p` là ô gốc → `Some(0)`).
+    #[inline]
+    pub fn dist(&self, p: Pos) -> Option<u32> {
+        let i = self.idx(p)?;
+        match self.dist[i] {
+            u32::MAX => None,
+            d => Some(d),
+        }
+    }
+
+    /// Hướng bước đầu tiên tới `p`; `None` nếu đã ở đó hoặc không tới được.
+    #[inline]
+    pub fn first_step(&self, p: Pos) -> Option<Dir> {
+        let i = self.idx(p)?;
+        if i == self.start || self.dist[i] == u32::MAX {
+            return None;
+        }
+        Some(Dir::from_byte(self.first[i]))
     }
 }
