@@ -207,13 +207,17 @@ impl AStar {
         if from == goal {
             return None;
         }
+
+        // QUAN TRỌNG: `reset` phải chạy TRƯỚC `idx()`, vì `idx` dùng
+        // `self.width`/`self.height` do `reset` gán. Gọi ngược thứ tự thì lần
+        // đầu tiên (width=0) `idx` trả None và A* luôn thất bại.
+        self.reset(costs.width.max(1), costs.height.max(1));
+
         let start = self.idx(from)?;
         let goal_i = self.idx(goal)?;
         if costs.at(goal) == IMPASSABLE {
             return None;
         }
-
-        self.reset(costs.width.max(1), costs.height.max(1));
 
         self.g[start] = 0;
         self.prev[start] = start as i32;
@@ -247,7 +251,9 @@ impl AStar {
                 };
                 let Some(ni) = self.idx(next) else { continue };
                 let step = costs.cost[ni];
-                if step == IMPASSABLE || extra_block(next) {
+                // Ô đích được miễn `extra_block`: đích có thể đang có người
+                // (Thu ngân đứng ở spot) nhưng vẫn là đích hợp lệ.
+                if step == IMPASSABLE || (ni != goal_i && extra_block(next)) {
                     continue;
                 }
 

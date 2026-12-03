@@ -217,13 +217,43 @@ fn astar_avoids_blocked_cells() {
     let s = parse_state();
     let w = build_world(&s);
 
-    // Từ trong biên đi ra ngoài tường: không có đường.
     let mut costs = CostMap::new();
     costs.reset(&w);
     let mut a = AStar::new(1.25);
-    // Ô ngoài biên không đi được.
+    // Ô ngoài biên không tồn tại -> không có đường.
     let res = a.find(&costs, Pos::new(5, 5), Pos::new(-1, -1), &|_| false);
     assert!(res.is_none(), "khong the di ra ngoai bien");
+}
+
+#[test]
+fn astar_reaches_adjacent_cell() {
+    // Hồi quy: A* từng luôn thất bại vì gọi `idx()` TRƯỚC `reset()`,
+    // lúc đó self.width = 0 nên idx trả None ngay.
+    let s = parse_state();
+    let w = build_world(&s);
+    let mut costs = CostMap::new();
+    costs.reset(&w);
+    let mut a = AStar::new(1.25);
+
+    let staff = s.my_units().find(|u| u.role == "staff").expect("staff");
+    let goal = s
+        .counters
+        .iter()
+        .map(|c| c.spot)
+        .min_by_key(|p| staff.pos().dist(*p))
+        .expect("counter");
+
+    // Không block gì: phải tìm được đường.
+    let path = a.find(&costs, staff.pos(), goal, &|_| false);
+    assert!(
+        path.is_some(),
+        "A* phai tim duoc duong tu {:?} toi {:?}",
+        staff.pos(),
+        goal
+    );
+    let path = path.expect("co duong");
+    assert!(path.steps >= 1);
+    assert!(!path.first.is_stay(), "buoc dau phai la huong that");
 }
 
 #[test]
@@ -237,6 +267,61 @@ fn strategy_never_panics_on_real_state() {
         let m = arb.update_with(&s, &c);
         assert!(matches!(m, Mode::Farm | Mode::Hunt | Mode::Defend));
     }
+}
+
+#[test]
+fn parses_state_with_active_order() {
+    // Hồi quy: `Order.collected` từng khai `u32`, nhưng JSON thật là
+    // `HashMap<String, u32>` (`{"coffee_tea": 1}`) → parse fail khi có đơn.
+    let raw = fixture("state-with-order.json");
+    let s = match serde_json::from_str::<ServerMessage>(&raw).expect("parse state co order") {
+        ServerMessage::State(s) => s,
+        other => panic!("can State, nhan {other:?}"),
+    };
+
+    // Phải có ít nhất một đơn đang xử lý.
+    let order = s
+        .teams
+        .iter()
+        .filter_map(|t| t.order.clone().or_else(|| t.orders.first().cloned()))
+        .next()
+        .expect("fixture phai co order");
+
+    assert!(!order.cashier.is_empty(), "order phai co cashier");
+    assert!(order.amount > 0);
+    assert_eq!(order.stage, "taking");
+    // `progress` chạy 0..=total trong lúc nhận đơn (1 giây = 10 tick).
+    assert!(
+        order.progress <= order.total,
+        "progress {} phai <= total {}",
+        order.progress,
+        order.total
+    );
+    assert_eq!(order.total, 10, "takeOrderTicks = 10");
+    // `collected` là map theo loại hàng, không phải số đếm.
+    assert!(
+        order.collected.is_empty(),
+        "don moi chua giao mon nao -> map rong"
+    );
+}
+
+#[test]
+fn parses_fractional_money() {
+    // Hồi quy: `money` từng khai `i64`, nhưng server gửi số thực (`2.6`)
+    // sau khi phạt −10% hoặc cộng +0.5$ thùng vào kho. Parse fail làm bot
+    // bỏ qua MỌI state sau lần phạt đầu tiên.
+    let json = r#"{"type":"state","tick":10,"status":"running","you":1,
+        "teams":[{"id":1,"team":"A","money":2.6,"score":2.6,"revenue":1.5},
+                 {"id":2,"team":"B","money":3,"score":3,"revenue":0}]}"#;
+    let s = match serde_json::from_str::<ServerMessage>(json).expect("parse money le") {
+        ServerMessage::State(s) => s,
+        other => panic!("can State, nhan {other:?}"),
+    };
+    let me = s.me().expect("co doi");
+    assert!((me.money - 2.6).abs() < 1e-9, "money = {}", me.money);
+    assert!((me.revenue - 1.5).abs() < 1e-9);
+    // Số nguyên vẫn parse được (server gửi 3, không phải 3.0).
+    assert!((s.opponent().unwrap().money - 3.0).abs() < 1e-9);
 }
 
 #[test]

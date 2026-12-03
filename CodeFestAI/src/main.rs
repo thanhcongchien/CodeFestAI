@@ -286,9 +286,10 @@ fn report_welcome(w: &Welcome) {
 }
 
 fn report_state(s: &State, left: u32) {
+    // `teams[].money` server gửi bằng đô la nguyên (3, 4, 5) — KHÔNG chia 100.
     let money = s
         .me()
-        .map(|t| format!("${:.2}", to_dollars(t.money)))
+        .map(|t| format!("${}", t.money))
         .unwrap_or_else(|| "?".into());
     let orders = s.me().map(|t| t.orders.len()).unwrap_or(0);
     eprintln!(
@@ -308,9 +309,9 @@ fn summarize(winner: &Option<u8>, reason: &str, s: &State, ticks: u32) -> MatchS
     let me = s.me();
     let opp = s.opponent();
 
-    let my_money = me.map(|t| t.money).unwrap_or(0);
-    let opp_money = opp.map(|t| t.money).unwrap_or(0);
-    let my_revenue = me.map(|t| t.revenue).unwrap_or(0);
+    let my_money = me.map(|t| t.money).unwrap_or(0.0);
+    let opp_money = opp.map(|t| t.money).unwrap_or(0.0);
+    let my_revenue = me.map(|t| t.revenue).unwrap_or(0.0);
     let my_stored = me.map(|t| t.stored).unwrap_or(0);
     let my_coins = me.map(|t| t.coins).unwrap_or(0);
     let my_kills = me.map(|t| t.kills).unwrap_or(0);
@@ -325,11 +326,9 @@ fn summarize(winner: &Option<u8>, reason: &str, s: &State, ticks: u32) -> MatchS
         my_kills: me.map(|t| t.kills).unwrap_or(0),
         my_lost: me.map(|t| t.lost).unwrap_or(0),
         opp_lost: opp.map(|t| t.lost).unwrap_or(0),
-        // Tiền kiếm được từ bán hàng + thùng (0.5$ = 50 cents) + đồng + kill.
-        my_earned: my_revenue
-            + (my_stored as i64 * 50)
-            + (my_coins as i64)
-            + (my_kills as i64 * 100),
+        // Tiền kiếm được, đơn vị **đô la** cho khớp `money`:
+        // bán hàng + 0.5$ mỗi thùng + 1$ mỗi đồng + 1$ mỗi kill.
+        my_earned: my_revenue + (my_stored as f64 * 0.5) + (my_coins as f64) + (my_kills as f64),
         ticks,
         mode_changes: 0,
     }

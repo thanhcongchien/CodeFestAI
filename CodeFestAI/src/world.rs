@@ -60,11 +60,12 @@ impl Cell {
     }
 
     /// Ô mà nhân vật có thể bước vào.
+    ///
+    /// `Elevator` (ô `E`) **không** được tính: bước vào là bị dịch sang hộp
+    /// đối diện, làm bot "teleport" nửa bản đồ và mất mục tiêu. Chỉ dùng khi
+    /// có chiến thuật rõ ràng; hiện tại coi như vật cản.
     pub fn walkable(self) -> bool {
-        matches!(
-            self,
-            Cell::Free | Cell::Unknown | Cell::Elevator | Cell::Kho | Cell::Box
-        )
+        matches!(self, Cell::Free | Cell::Unknown | Cell::Kho | Cell::Box)
     }
 }
 

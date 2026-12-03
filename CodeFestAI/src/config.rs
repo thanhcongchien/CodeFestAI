@@ -158,7 +158,11 @@ impl Config {
     }
 }
 
-/// Đổi cents sang đô la, dùng khi in log.
+/// Đổi **cents** sang đô la. Chỉ dùng cho các trường thực sự là cents
+/// (`itemPriceCents`, `winCents`, `startCents`…).
+///
+/// LƯU Ý: `teams[].money` / `revenue` server gửi thẳng bằng **đô la nguyên**
+/// (3, 4, 5), KHÔNG phải cents — đừng chia 100 cho các trường đó.
 pub fn to_dollars(cents: i64) -> f64 {
     cents as f64 / 100.0
 }

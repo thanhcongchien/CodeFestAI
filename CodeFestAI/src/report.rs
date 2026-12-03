@@ -12,7 +12,6 @@ use std::io::Write;
 use std::path::PathBuf;
 use std::time::Instant;
 
-use crate::config::to_dollars;
 use crate::protocol::State;
 
 /// Tổng hợp một trận sau khi kết thúc.
@@ -20,14 +19,14 @@ use crate::protocol::State;
 pub struct MatchSummary {
     pub winner: Option<u8>,
     pub reason: String,
-    pub my_money: i64,
-    pub opp_money: i64,
+    pub my_money: f64,
+    pub opp_money: f64,
     pub my_sales: u32,
     pub opp_sales: u32,
     pub my_kills: u32,
     pub my_lost: u32,
     pub opp_lost: u32,
-    pub my_earned: i64,
+    pub my_earned: f64,
     pub ticks: u32,
     pub mode_changes: u32,
 }
@@ -39,8 +38,9 @@ impl MatchSummary {
     }
 
     pub fn one_line(&self) -> String {
+        // `money` là đô la nguyên; `my_earned` cũng vậy (đã cộng ở main).
         format!(
-            "{} | tien ${:.2} vs ${:.2} | don {} vs {} | kill {} mat {} | chenh ${:.2} | {} tick",
+            "{} | tien ${} vs ${} | don {} vs {} | kill {} mat {} | kiem ${} | {} tick",
             if self.won() {
                 "WIN"
             } else if self.winner.is_none() {
@@ -48,13 +48,13 @@ impl MatchSummary {
             } else {
                 "LOSE"
             },
-            to_dollars(self.my_money),
-            to_dollars(self.opp_money),
+            self.my_money,
+            self.opp_money,
             self.my_sales,
             self.opp_sales,
             self.my_kills,
             self.my_lost,
-            to_dollars(self.my_earned),
+            self.my_earned,
             self.ticks,
         )
     }
@@ -66,7 +66,7 @@ pub struct SessionStats {
     pub matches: u32,
     pub wins: u32,
     pub draws: u32,
-    pub money_sum: i64,
+    pub money_sum: f64,
     pub sales_sum: u32,
     pub kills_sum: u32,
     pub lost_sum: u32,
@@ -106,7 +106,7 @@ impl SessionStats {
     /// In báo cáo batch — đây là output B bạn cần sau khi tự đấu nhiều ván.
     pub fn report(&self) -> String {
         let avg_money = if self.matches > 0 {
-            self.money_sum as f64 / self.matches as f64
+            self.money_sum / self.matches as f64
         } else {
             0.0
         };
@@ -128,7 +128,7 @@ impl SessionStats {
         format!(
             "\n===== BAO CAO BATCH =====\n\
              Tran        : {} (thang {} / hoa {} = {:.1}%)\n\
-             Tien TB     : ${:.2}\n\
+             Tien TB     : ${:.1}\n\
              Don TB      : {:.1}\n\
              Kill/Lost   : {} / {}\n\
              Tick TB     : {:.0}\n\
@@ -138,7 +138,7 @@ impl SessionStats {
             self.wins,
             self.draws,
             self.win_rate() * 100.0,
-            avg_money / 100.0,
+            avg_money,
             avg_sales,
             self.kills_sum,
             self.lost_sum,
@@ -218,8 +218,8 @@ impl DecisionLog {
             return;
         };
 
-        let money = state.me().map(|t| t.money).unwrap_or(0);
-        let opp_money = state.opponent().map(|t| t.money).unwrap_or(0);
+        let money = state.me().map(|t| t.money).unwrap_or(0.0);
+        let opp_money = state.opponent().map(|t| t.money).unwrap_or(0.0);
         let line = format!(
             "{{\"tick\":{},\"mode\":\"{}\",\"money\":{},\"opp\":{},\"ticksLeft\":{},\"zone\":{},\
              \"units\":\"{}\",\"reason\":\"{}\"}}\n",

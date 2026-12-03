@@ -33,8 +33,69 @@ pub struct Ctx<'a> {
 // ---------------------------------------------------------------------------
 
 /// Mọi hành động khả dĩ của một nhân vật. `Action` là `Copy` nên Vec rẻ.
-pub fn candidates(state: &State, world: &World, unit: &Unit) -> Vec<Action> {
+///
+/// **Ưu tiên cứng:** nếu Nhân viên đang đứng sát kệ có món mình cần thì chỉ
+/// sinh `Pick` cho hướng đó. Di chuyển lúc này sẽ làm mất cơ hội lấy hàng —
+/// `pick` phải gửi lại mỗi tick cho tới khi server xong.
+pub fn candidates(state: &State, world: &World, cfg: &Config, unit: &Unit) -> Vec<Action> {
     let mut out = Vec::with_capacity(16);
+
+    // --- Ưu tiên cứng: đang cầm cà chua nhưng cần lấy hàng → ném cho trống tay ---
+    // Luật: đang cầm cà chua thì KHÔNG lấy được hàng ở kệ khác. Khi đội còn đơn
+    // cần soạn, phải ném cà chua đi (chỉ ném được trong siêu thị, không ở làn
+    // an toàn) rồi mới lấy hàng.
+    if unit.role == "staff"
+        && unit.has_egg
+        && has_order_to_fill(state, unit)
+        && rules::can_throw_egg(state, unit)
+    {
+        // Ném về hướng không có người nhà trong vùng nổ.
+        for d in Dir::all() {
+            if egg_throw_safe(state, unit.pos(), d) {
+                out.push(Action::Throw(d));
+                return out;
+            }
+        }
+    }
+
+    // --- Ưu tiên cứng: đang đứng cạnh kệ cần lấy ---
+    if unit.role == "staff" && unit.picking.is_none() && !unit.has_egg {
+        for d in Dir::all() {
+            let (dx, dy) = d.delta();
+            let t = Pos::new(unit.x + dx, unit.y + dy);
+            if rules::can_pick(state, cfg, unit, t) {
+                // Chỉ trả về đúng một hành động: pick. Không cho di chuyển.
+                out.push(Action::Pick(d));
+                return out;
+            }
+        }
+    }
+
+    // --- Ưu tiên cứng: đang đứng cạnh thùng và tay không ---
+    if unit.role == "guard" && !unit.carrying_box && unit.lifting.is_none() {
+        for d in Dir::all() {
+            let (dx, dy) = d.delta();
+            let t = Pos::new(unit.x + dx, unit.y + dy);
+            if world.cell(t) == crate::world::Cell::Box {
+                out.push(Action::Lift(d));
+                return out;
+            }
+        }
+    }
+
+    // --- Ưu tiên cứng: Thu ngân đang giữ đơn và đứng đúng spot ---
+    if let Some(order) = &unit.order
+        && unit.role == "manager"
+        && state
+            .counters
+            .get(order.counter as usize)
+            .map(|c| c.spot == unit.pos())
+            .unwrap_or(false)
+    {
+        // Đứng yên để server nhận đơn / đóng gói.
+        out.push(Action::Stay);
+        return out;
+    }
 
     // Di chuyển: 4 hướng + đứng yên.
     for d in Dir::all() {
@@ -86,6 +147,41 @@ pub fn candidates(state: &State, world: &World, unit: &Unit) -> Vec<Action> {
 fn move_target(unit: &Unit, d: Dir) -> Pos {
     let (dx, dy) = d.delta();
     Pos::new(unit.x + dx, unit.y + dy)
+}
+
+/// Đội còn đơn cần soạn mà Nhân viên này có thể giúp (chưa đủ món).
+fn has_order_to_fill(state: &State, unit: &Unit) -> bool {
+    let Some(me) = state.me() else {
+        return false;
+    };
+    let _ = unit;
+    me.orders.iter().any(|o| {
+        o.items
+            .iter()
+            .any(|(kind, need)| *need > o.collected.get(kind).copied().unwrap_or(0))
+    })
+}
+
+/// Ném cà chua theo `d` có an toàn (không trúng người nhà) không.
+fn egg_throw_safe(state: &State, from: Pos, d: Dir) -> bool {
+    let (dx, dy) = d.delta();
+    // Mô phỏng thô: bay 3 ô rồi 2 ô/tick tới khi gặp tường/kệ; sau đó lan 1 ô
+    // mỗi bên vuông góc. Ở đây chỉ cần chắc chắn không có người nhà trên tia
+    // và trong 1 ô lan — đủ để tránh tự loại.
+    let (px, py) = (-dy, dx);
+    for k in 1..=8 {
+        for spread in [-1, 0, 1] {
+            let p = Pos::new(from.x + dx * k + px * spread, from.y + dy * k + py * spread);
+            if state
+                .units
+                .iter()
+                .any(|u| u.team == state.you && u.pos() == p)
+            {
+                return false;
+            }
+        }
+    }
+    true
 }
 
 /// **Safety** — hành động có giữ cho nhân vật sống không.
@@ -147,14 +243,19 @@ fn profit(ctx: &Ctx, unit: &Unit, a: Action) -> f32 {
         // Càng gần mục tiêu kiếm tiền càng tốt.
         Action::Move(d) => {
             let t = move_target(unit, d);
+            if !ctx.world.walkable(t) {
+                return 0.0;
+            }
             let Some(goal) = profit_goal(ctx, unit) else {
                 return 0.3; // không có mục tiêu rõ: đi đâu cũng được
             };
-            let now = unit.pos().dist(goal) as f32;
-            let after = t.dist(goal) as f32;
+            // Dùng khoảng cách **đi được thật** (Manhattan sẽ hoà khi có tường
+            // chắn giữa, gây dao động lên-xuống vô tận).
+            let now = walk_dist(ctx.world, unit.pos(), goal);
+            let after = walk_dist(ctx.world, t, goal);
             let gain = now - after;
-            // Chuẩn hoá: +1 ô gần hơn = 0.15 điểm, tối đa 1.0.
-            (0.5 + gain * 0.15).clamp(0.0, 1.0)
+            // +1 ô gần hơn = 0.25 điểm; xa hơn thì trừ.
+            (0.5 + gain * 0.25).clamp(0.0, 1.0)
         }
         Action::Pick(_) => {
             // Lấy hàng = tiến tới đơn hàng (+2$).
@@ -170,6 +271,39 @@ fn profit(ctx: &Ctx, unit: &Unit, a: Action) -> f32 {
         Action::Cancel => 0.1,
         _ => 0.0,
     }
+}
+
+/// Khoảng cách đi được ngắn nhất giữa 2 ô, **tính vật cản**.
+///
+/// Dùng xấp xỉ nhanh: nếu 2 ô cùng hàng hoặc cùng cột và không bị chắn thì
+/// trả Manhattan; ngược lại trả Manhattan + phạt. Rẻ hơn BFS mỗi ứng viên
+/// (mỗi tick có ~22 ứng viên × 3 nhân vật).
+fn walk_dist(world: &World, from: Pos, to: Pos) -> f32 {
+    let man = from.dist(to) as f32;
+    if man == 0.0 {
+        return 0.0;
+    }
+    // Kiểm tra đường thẳng: cùng hàng/cột và không có vật cản.
+    if from.y == to.y {
+        let (x0, x1) = if from.x < to.x {
+            (from.x + 1, to.x)
+        } else {
+            (to.x, from.x - 1)
+        };
+        let clear = (x0..=x1).all(|x| world.walkable(Pos::new(x, from.y)));
+        return if clear { man } else { man * 1.6 };
+    }
+    if from.x == to.x {
+        let (y0, y1) = if from.y < to.y {
+            (from.y + 1, to.y)
+        } else {
+            (to.y, from.y - 1)
+        };
+        let clear = (y0..=y1).all(|y| world.walkable(Pos::new(from.x, y)));
+        return if clear { man } else { man * 1.6 };
+    }
+    // Chéo: phải vòng, ước lượng Manhattan × 1.2.
+    man * 1.2
 }
 
 /// **Threat** — hành động có gây áp lực / hạ gục đối thủ không.
@@ -220,12 +354,15 @@ fn progress(ctx: &Ctx, unit: &Unit, a: Action) -> f32 {
     match a {
         Action::Move(d) => {
             let t = move_target(unit, d);
+            if !ctx.world.walkable(t) {
+                return 0.0;
+            }
             let Some(goal) = role_goal(ctx, unit) else {
                 return 0.3;
             };
-            let now = unit.pos().dist(goal) as f32;
-            let after = t.dist(goal) as f32;
-            (0.5 + (now - after) * 0.15).clamp(0.0, 1.0)
+            let now = walk_dist(ctx.world, unit.pos(), goal);
+            let after = walk_dist(ctx.world, t, goal);
+            (0.5 + (now - after) * 0.25).clamp(0.0, 1.0)
         }
         _ => 0.0,
     }
@@ -262,7 +399,7 @@ pub fn score(ctx: &Ctx, unit: &Unit, a: Action) -> f32 {
 /// Buffer `buf` tái sử dụng để không cấp phát mỗi tick.
 pub fn best_action(ctx: &Ctx, unit: &Unit, buf: &mut Vec<Action>) -> Action {
     buf.clear();
-    buf.extend(candidates(ctx.state, ctx.world, unit));
+    buf.extend(candidates(ctx.state, ctx.world, ctx.cfg, unit));
 
     let mut best: Option<(f32, Action)> = None;
     for &a in buf.iter() {
@@ -360,10 +497,11 @@ fn nearest_needed_shelf(ctx: &Ctx, unit: &Unit) -> Option<Pos> {
             s.stock > 0
                 && !s.egg
                 && !s.busy
-                && me
-                    .orders
-                    .iter()
-                    .any(|o| o.items.get(&s.kind).copied().unwrap_or(0) > o.collected)
+                && me.orders.iter().any(|o| {
+                    let need = o.items.get(&s.kind).copied().unwrap_or(0);
+                    let got = o.collected.get(&s.kind).copied().unwrap_or(0);
+                    need > got
+                })
         })
         .map(|s| Pos::new(s.x, s.y))
         .min_by_key(|p| unit.pos().dist(*p))

@@ -347,10 +347,15 @@ pub struct ElevatorDoor {
 pub struct Team {
     pub id: u8,
     pub team: String,
-    /// Tiền hiện có, đơn vị dollar (server gửi số nguyên dollar).
-    pub money: i64,
-    pub score: i64,
-    pub revenue: i64,
+    /// Tiền hiện có, đơn vị **dollar**.
+    ///
+    /// Phải là `f64`, không phải `i64`: server trừ 10% khi huỷ đơn và +0.5$
+    /// khi cất thùng nên giá trị có phần lẻ (`2.6`). Khai `i64` gây
+    /// `invalid type: floating point, expected i64` và bot bỏ qua **mọi**
+    /// state sau lần phạt đầu tiên.
+    pub money: f64,
+    pub score: f64,
+    pub revenue: f64,
     pub boxes: u32,
     pub sales: u32,
     pub cancels: u32,
@@ -393,8 +398,12 @@ pub struct Order {
     pub counter: u32,
     pub amount: u32,
     pub items: HashMap<String, u32>,
-    /// Số món đã mang về quầy.
-    pub collected: u32,
+    /// Số món đã mang về quầy, **theo loại hàng**.
+    ///
+    /// Tài liệu ghi "collected (đã mang về quầy)" dễ hiểu nhầm thành số đếm,
+    /// nhưng JSON thật là object: `{"coffee_tea": 1}`. Từng khai `u32` nên
+    /// parse thất bại (`invalid type: map, expected u32`) khi trận có đơn.
+    pub collected: HashMap<String, u32>,
     pub sale_items: u32,
     /// `taking` → `waitStaff` → `picking` → `packing`
     pub stage: String,

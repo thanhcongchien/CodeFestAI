@@ -73,12 +73,15 @@ pub fn hunt_weight(cfg: &Config, state: &State) -> f32 {
     let mut w = swing / farm; // = 1.0 với luật hiện tại
 
     // Đối thủ sắp thắng → phải cản, kể cả hi sinh.
-    let lead_needed = cfg.win_cents as i64 - opp.money;
-    if lead_needed < cfg.item_price_cents as i64 * 8 {
+    // `win_cents` là cents, `money` là dollar → đổi về cùng đơn vị.
+    let win_dollars = cfg.win_cents as f64 / 100.0;
+    let order_dollars = cfg.item_price_cents as f64 / 100.0;
+    let lead_needed = win_dollars - opp.money;
+    if lead_needed < order_dollars * 8.0 {
         w *= 2.0;
     }
     // Đang dẫn xa → không cần liều.
-    if me.money > opp.money + cfg.item_price_cents as i64 * 10 {
+    if me.money > opp.money + order_dollars * 10.0 {
         w *= 0.3;
     }
     // Mất người đang nhiều hơn đối thủ → yếu thế, giảm hung hăng.
@@ -133,8 +136,8 @@ pub fn farm_weight(cfg: &Config, state: &State) -> f32 {
     w *= 0.6 + density.clamp(0.0, 1.0) * 0.8;
 
     // Sắp chạm mốc thắng → dồn farm.
-    let to_win = cfg.win_cents as i64 - me.money;
-    if to_win < cfg.item_price_cents as i64 * 5 {
+    let to_win = cfg.win_cents as f64 / 100.0 - me.money;
+    if to_win < (cfg.item_price_cents as f64 / 100.0) * 5.0 {
         w *= 2.0;
     }
     w

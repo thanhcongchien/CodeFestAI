@@ -267,7 +267,7 @@ pub fn on_escalator(state: &State, p: Pos) -> bool {
 
 /// Vai trò có thể thuê: `staff` hoặc `guard`, còn chỗ trên sàn.
 pub fn can_hire(state: &State, cfg: &Config, me: &Team, role: &str) -> bool {
-    if me.money < cfg.hire_cost as i64 {
+    if me.money < cfg.hire_cost as f64 {
         return false;
     }
     let field = state
@@ -299,7 +299,7 @@ pub fn in_rescue(state: &State, cfg: &Config, me: &Team) -> bool {
         .iter()
         .filter(|u| u.team == me.id && u.role == "staff")
         .count();
-    staffs == 0 && me.money < cfg.hire_cost as i64
+    staffs == 0 && me.money < cfg.hire_cost as f64
 }
 
 // ---------------------------------------------------------------------------

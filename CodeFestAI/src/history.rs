@@ -74,7 +74,11 @@ impl History {
         }
         self.last_tick = state.tick;
 
+        // Slot sẽ ghi, và slot của mẫu GẦN NHẤT (một tick trước).
+        // So sánh phải dùng mẫu gần nhất, không phải mẫu sắp bị ghi đè —
+        // nếu dùng nhầm thì `still_ticks` chỉ tăng mỗi HISTORY tick.
         let slot = self.cursor;
+        let prev_slot = (self.cursor + HISTORY - 1) % HISTORY;
         self.cursor = (self.cursor + 1) % HISTORY;
         if self.cursor == 0 {
             self.filled = true;
@@ -93,8 +97,8 @@ impl History {
             .enumerate()
         {
             let e = &mut self.enemies[idx];
-            let prev_pos = e.samples[slot].pos;
-            let prev_seen = e.samples[slot].seen;
+            let prev_pos = e.samples[prev_slot].pos;
+            let prev_seen = e.samples[prev_slot].seen;
 
             e.samples[slot] = Track {
                 pos: u.pos(),

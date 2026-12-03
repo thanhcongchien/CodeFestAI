@@ -89,7 +89,13 @@ impl Brain {
             return Action::Stay;
         }
 
-        // Nhánh 2: đứng ô chết → thoát hiểm ngay, không bàn chiến thuật.
+        // Nhánh 2: đang lấy hàng / nhấc thùng → PHẢI đứng yên.
+        // Luật: rời ô là huỷ lượt lấy. Utility AI không được di chuyển lúc này.
+        if unit.picking.is_some() || unit.lifting.is_some() {
+            return Action::Stay;
+        }
+
+        // Nhánh 3: đứng ô chết → thoát hiểm ngay, không bàn chiến thuật.
         let here = unit.pos();
         if self.world.is_danger(here) || self.world.is_closing(here) {
             let ctx = Ctx {
@@ -104,7 +110,7 @@ impl Brain {
             }
         }
 
-        // Nhánh 3: Utility AI — chấm điểm mọi ứng viên, chọn cao nhất.
+        // Nhánh 4: Utility AI — chấm điểm mọi ứng viên, chọn cao nhất.
         let ctx = Ctx {
             state,
             world: &self.world,
@@ -136,6 +142,16 @@ impl Brain {
                 } else if self.world.is_danger(p) {
                     self.costs.set(p, IMPASSABLE - 1);
                 }
+            }
+        }
+
+        // === THANG MÁY HỘP: cấm đi qua ===
+        // Ô `E` walkable nhưng bước vào là bị dịch sang hộp đối diện, làm bot
+        // "teleport" nửa bản đồ và mất mục tiêu. Không dùng trừ khi thật cần.
+        for e in &state.elevators {
+            if e.active {
+                self.costs.block(e.a);
+                self.costs.block(e.b);
             }
         }
 
